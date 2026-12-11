@@ -1,49 +1,53 @@
-# 客户端client(1)
-# 📡 C# WinForms TCP Socket 通信工具
+# 📡 TLV-TcpClient — 基于自定义 TLV 二进制帧协议的 C# TCP 通信客户端
 
-这是一个基于 C# WinForms 开发的 TCP Socket 通信项目，包含了完整的**服务端（Server）**和**客户端（Client）**。项目实现了自定义的应用层通信协议，完美解决了 TCP 通信中常见的“粘包”和“半包”问题，并内置了心跳保活机制。
+[![C#](https://img.shields.io/badge/Language-C%23%20WinForms-512BD4?style=flat-square&logo=dotnet)](https://github.com/WorldPeace2026/TLV-TcpCLient)
+[![Protocol](https://img.shields.io/badge/Protocol-Custom%20TLV%20Framing-0A66C2?style=flat-square)](https://github.com/WorldPeace2026/TLV-TcpCLient)
+[![Companion](https://img.shields.io/badge/Companion%20Server-Socket1__Server-2EA44F?style=flat-square)](https://github.com/WorldPeace2026/Socket1_Server_Base_demo_Begin_Program)
 
-## ✨ 核心功能
+本项目是基于 **C# WinForms (`TcpClient` / `NetworkStream`)** 实现的工业级应用层协议验证客户端，采用自定义 **TLV（Type-Length-Value）定长包头二进制帧结构** 解决 TCP 面向字节流传输中的 **粘包（Sticky Packet）** 与 **半包（Half Packet）** 问题，并内置定时心跳保活与二进制文件流自动接收落盘能力。
 
-### 服务端 (Server)
-* **多客户端并发管理**：支持多个客户端同时接入，使用字典进行会话管理。
-* **死链清理（Reaper Timer）**：后台定时巡视，自动踢出超时未发送心跳包的断线客户端。
-* **消息广播与单发**：支持向指定的客户端 IP 发送文本消息。
-* **文件下发**：支持选中本地文件并将其发送给指定客户端。
-* **震动提醒**：支持向客户端发送窗口震动指令（类似于 QQ 抖动）。
-
-### 客户端 (Client)
-* **异步连接**：使用 `TcpClient` 实现非阻塞式的服务器连接。
-* **自动心跳**：内置定时器，每隔 3 秒自动向服务器发送 `0x99` 心跳包维持连接。
-* **文件自动接收**：识别到文件数据包后，自动以时间戳命名并保存至本地。
-* **断线保护**：遇到异常或解析失败时，能安全地清理流和断开连接。
+> 🔗 **配套服务端仓库**：[WorldPeace2026/Socket1_Server_Base_demo_Begin_Program](https://github.com/WorldPeace2026/Socket1_Server_Base_demo_Begin_Program)
 
 ---
 
-## 🛠️ 技术细节与通信协议
+## ✨ 核心功能
 
-为了保证数据的完整性，本项目采用 **`包头(1 Byte) + 长度(4 Bytes) + 负载数据(N Bytes)`** 的结构来封装数据帧。
+- **接收缓冲区循环定界拆包**：先判读缓冲区是否攒够 `5 Bytes` 帧头（`1B Type + 4B Length`），再校验 `5 + PayloadLength` 是否完整到达，在高频并发收发或大包分片场景下确保数据帧 **100% 零错位还原**。
+- **自动心跳保活（Keep-Alive）**：连接建立后启动后台 `Timer`，每 `3 秒` 自动封装并发送 `0x99` 心跳帧，配合服务端死链检测器维持长连接活性。
+- **多类型指令分发**：内置消息与文件分流解析器，收到文本帧（`0x01`）自动解码渲染日志，收到文件帧（`0x02`）自动以时间戳命名落盘保存。
+- **异常断连安全回收**：网络闪断或远端关闭套接字（`Read == 0`）时，自动停止心跳定时器并安全释放 `NetworkStream` 与连接句柄。
 
-| 数据段 | 字节数 | 说明 |
-| :--- | :--- | :--- |
-| **Head (包头)** | 1 Byte | 用于区分数据类型（见下文指令集） |
-| **Length (长度)** | 4 Bytes | 记录 Payload 的字节长度（由 `BitConverter` 转换） |
-| **Payload (负载)** | N Bytes | 实际的文本（GBK编码）或文件二进制数据 |
+---
 
-**常用指令集（包头 Head）：**
-* `0x01`：文本消息
-* `0x02`：文件传输数据
-* `0x99`：心跳包监测
+## 🛠️ TLV 二进制通信协议规范
+
+```mermaid
+flowchart LR
+    A["TCP 字节流 Read(buf)"] --> B["追加至 List&lt;byte&gt; cache"]
+    B --> C{"cache.Count >= 5 ?"}
+    C -- 否: 等待半包后续字节 --> A
+    C -- 是 --> D["解析 Head = cache[0]<br/>Length = Int32(cache[1..4])"]
+    D --> E{"cache.Count >= 5 + Length ?"}
+    E -- 否: 载荷未收齐 --> A
+    E -- 是 --> F["切片提取 Payload<br/>按 Head 路由分发"]
+    F --> G["cache.RemoveRange(0, 5 + Length)"]
+    G --> C
+```
+
+| 字段段名 | 字节长度 | 类型/编码 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **Type (Head)** | `1 Byte` | `uint8` | `0x01`：文本消息；`0x02`：二进制文件传输；`0x99`：客户端心跳探测帧 |
+| **Length** | `4 Bytes` | `int32` (LE) | `Value` 载荷区的精确字节长度（由 `BitConverter` 编解码） |
+| **Value (Payload)** | `N Bytes` | `byte[]` | 文本字节流（GBK 编码）或文件原始二进制内容 |
 
 ---
 
 ## 🚀 快速开始
 
-### 1. 运行环境
-* Visual Studio 2019 或更高版本
-* .NET Framework / .NET Core (根据你的编译环境而定)
-
-### 2. 启动步骤
-1. 克隆本项目到本地：
+1. 克隆本客户端与配套服务端仓库：
    ```bash
-   git clone [https://github.com/你的用户名/你的仓库名.git](https://github.com/你的用户名/你的仓库名.git)
+   git clone https://github.com/WorldPeace2026/TLV-TcpCLient.git
+   git clone https://github.com/WorldPeace2026/Socket1_Server_Base_demo_Begin_Program.git
+   ```
+2. 使用 **Visual Studio 2019 / 2022** 分别打开服务端与本客户端解决方案编译启动。
+3. 先在服务端开启端口监听，再在客户端填入目标 IP 与端口点击连接，即可测试高频文本收发、文件下发及 **Wireshark** 帧级抓包验证。

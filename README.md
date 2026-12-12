@@ -1,53 +1,24 @@
-# 📡 TLV-TcpClient — 基于自定义 TLV 二进制帧协议的 C# TCP 通信客户端
+# 📡 TLV-TcpClient — 自定义防粘包协议的 C# 网络通信客户端
 
-[![C#](https://img.shields.io/badge/Language-C%23%20WinForms-512BD4?style=flat-square&logo=dotnet)](https://github.com/WorldPeace2026/TLV-TcpCLient)
-[![Protocol](https://img.shields.io/badge/Protocol-Custom%20TLV%20Framing-0A66C2?style=flat-square)](https://github.com/WorldPeace2026/TLV-TcpCLient)
-[![Companion](https://img.shields.io/badge/Companion%20Server-Socket1__Server-2EA44F?style=flat-square)](https://github.com/WorldPeace2026/Socket1_Server_Base_demo_Begin_Program)
+> 📂 **所属分类**：`【分类二：工业协议与网络底层通信】` · [⬅️ 返回作品集总导览目录](https://github.com/WorldPeace2026)  
+> 🔗 **配套服务端仓库**：[Socket1_Server_Base_demo_Begin_Program](https://github.com/WorldPeace2026/Socket1_Server_Base_demo_Begin_Program)
 
-本项目是基于 **C# WinForms (`TcpClient` / `NetworkStream`)** 实现的工业级应用层协议验证客户端，采用自定义 **TLV（Type-Length-Value）定长包头二进制帧结构** 解决 TCP 面向字节流传输中的 **粘包（Sticky Packet）** 与 **半包（Half Packet）** 问题，并内置定时心跳保活与二进制文件流自动接收落盘能力。
-
-> 🔗 **配套服务端仓库**：[WorldPeace2026/Socket1_Server_Base_demo_Begin_Program](https://github.com/WorldPeace2026/Socket1_Server_Base_demo_Begin_Program)
+**一句话说明白这是啥**：自己用 C# WinForms 写的一个网络通信客户端。平时直接拿原生 TCP 发消息，发快了两条消息会粘成一团（粘包），发大文件又会被切成好几段（半包）。这个项目通过给每包数据加上固定的“信封头”，不管是连发文字还是传文件，收到手都能一包一包分得清清楚楚。
 
 ---
 
-## ✨ 核心功能
+## 💡 我在里面的角色与解决的问题
 
-- **接收缓冲区循环定界拆包**：先判读缓冲区是否攒够 `5 Bytes` 帧头（`1B Type + 4B Length`），再校验 `5 + PayloadLength` 是否完整到达，在高频并发收发或大包分片场景下确保数据帧 **100% 零错位还原**。
-- **自动心跳保活（Keep-Alive）**：连接建立后启动后台 `Timer`，每 `3 秒` 自动封装并发送 `0x99` 心跳帧，配合服务端死链检测器维持长连接活性。
-- **多类型指令分发**：内置消息与文件分流解析器，收到文本帧（`0x01`）自动解码渲染日志，收到文件帧（`0x02`）自动以时间戳命名落盘保存。
-- **异常断连安全回收**：网络闪断或远端关闭套接字（`Read == 0`）时，自动停止心跳定时器并安全释放 `NetworkStream` 与连接句柄。
-
----
-
-## 🛠️ TLV 二进制通信协议规范
-
-```mermaid
-flowchart LR
-    A["TCP 字节流 Read(buf)"] --> B["追加至 List&lt;byte&gt; cache"]
-    B --> C{"cache.Count >= 5 ?"}
-    C -- 否: 等待半包后续字节 --> A
-    C -- 是 --> D["解析 Head = cache[0]<br/>Length = Int32(cache[1..4])"]
-    D --> E{"cache.Count >= 5 + Length ?"}
-    E -- 否: 载荷未收齐 --> A
-    E -- 是 --> F["切片提取 Payload<br/>按 Head 路由分发"]
-    F --> G["cache.RemoveRange(0, 5 + Length)"]
-    G --> C
-```
-
-| 字段段名 | 字节长度 | 类型/编码 | 说明 |
-| :--- | :--- | :--- | :--- |
-| **Type (Head)** | `1 Byte` | `uint8` | `0x01`：文本消息；`0x02`：二进制文件传输；`0x99`：客户端心跳探测帧 |
-| **Length** | `4 Bytes` | `int32` (LE) | `Value` 载荷区的精确字节长度（由 `BitConverter` 编解码） |
-| **Value (Payload)** | `N Bytes` | `byte[]` | 文本字节流（GBK 编码）或文件原始二进制内容 |
+- **我的角色**：**独立开发**（协议规则设计、客户端收发拆包逻辑与配套服务端联调全部独立完成）。
+- **我起到的核心作用**：
+  1. **给每个数据包套上“类型 + 长度”信封头**：约定每发一包数据，第 1 个字节写明“这是文字、文件还是心跳”，接下来 4 个字节写明“后面正文一共有多少字节”。接收方先看前 5 个字节，没收够正文长度就耐心等下一批，收多了就精准切开留给下一包，彻底治好了粘包和半包乱码。
+  2. **自动发心跳汇报在线状态**：连上服务器后，后台每隔 `3 秒` 自动发一个轻量的心跳小包，告诉服务端“我还活着”，方便服务端及时发现掉线设备。
+  3. **自动区分文字和文件**：收到文字包就解码显示到聊天日志框；收到服务端推过来的文件包，就自动按当前时间命名并保存到本地硬盘。
 
 ---
 
-## 🚀 快速开始
+## 🚀 怎么跑起来
 
-1. 克隆本客户端与配套服务端仓库：
-   ```bash
-   git clone https://github.com/WorldPeace2026/TLV-TcpCLient.git
-   git clone https://github.com/WorldPeace2026/Socket1_Server_Base_demo_Begin_Program.git
-   ```
-2. 使用 **Visual Studio 2019 / 2022** 分别打开服务端与本客户端解决方案编译启动。
-3. 先在服务端开启端口监听，再在客户端填入目标 IP 与端口点击连接，即可测试高频文本收发、文件下发及 **Wireshark** 帧级抓包验证。
+1. 把本客户端仓库和 [配套服务端仓库](https://github.com/WorldPeace2026/Socket1_Server_Base_demo_Begin_Program) 一起下载到本地。
+2. 用 **Visual Studio** 分别打开两边的 `.sln` 解决方案运行。
+3. 先在服务端窗口点开启监听，再在客户端填入 IP 和端口号点连接，就可以测试连续发文字、服务端下发文件以及拔网线断连测试了。
